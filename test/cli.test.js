@@ -127,7 +127,7 @@ test('a project can raise its budgets in .jerome, and bad entries only warn', ()
   const dir = join(root, 'demo');
   writeFileSync(join(dir, '.jerome', 'PROJECT.md'), '# Demo\n');
   const marker = JSON.parse(readFileSync(join(dir, '.jerome', 'project.json'), 'utf8'));
-  writeFileSync(join(dir, '.jerome', 'project.json'), JSON.stringify({ ...marker, budgets: { 'PROJECT.md': 1200, 'jerome.md': -1, 'open.md': 300 } }));
+  writeFileSync(join(dir, '.jerome', 'project.json'), JSON.stringify({ ...marker, budgets: { 'PROJECT.md': 1200, 'jerome.md': -1, 'notes.md': 300 } }));
   const r = run('doctor', 'demo', '--check', '--json');
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const warnings = JSON.parse(r.stdout).warnings;

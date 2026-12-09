@@ -29,7 +29,18 @@ export const DOCTOR_SCHEMA = 'jerome.doctor/v1';
 // Token budgets for the files loaded into every session. Going over them only warns, and a project can
 // change them in `.jerome` under "budgets" (D37).
 // Keyed by file name: jerome.md is the lead agent's instructions (D87), CLAUDE.md before it.
-export const BUDGETS = { 'jerome.md': 850, 'PROJECT.md': 800 };
+export const BUDGETS = { 'jerome.md': 850, 'PROJECT.md': 800, 'open.md': 8000 };
+// open.md is not loaded into sessions, but every heartbeat's triage reads it: over its budget, the closed entries it
+// still holds are moved to archive.md by the next heartbeat (see heartbeat.js). Its tokens are estimated, 4 characters
+// each, since /context does not count it.
+export const OPEN_BUDGET_FILE = 'open.md';
+
+export function openBudget(dir, budgets = projectBudgets(dir).budgets) {
+  const path = join(dir, STATE.open);
+  const tokens = existsSync(path) ? Math.ceil(readFileSync(path, 'utf8').length / 4) : 0;
+  const budget = budgets[OPEN_BUDGET_FILE];
+  return { tokens, budget, over: tokens > budget };
+}
 
 export async function doctor(dirArg, { json = false, check = false, yes = false, relink: relinkKey = null, newDb = false } = {}) {
   const ask = !json && process.stdin.isTTY ? askChoice : null;
@@ -56,6 +67,11 @@ export async function runDoctor(dir, { setup = true, fix = true, db: dbOptions =
   report.checks.push({ id: 'project', ok: isProject, label: 'Jérôme project', detail: isProject ? dir : notProjectMessage(dir) });
   if (!isProject) return done();
   report.warnings.push(...projectWarnings(dir));
+  const open = openBudget(dir);
+  if (open.over) {
+    report.warnings.push({ id: 'budget', file: OPEN_BUDGET_FILE, tokens: open.tokens, budget: open.budget,
+      message: `${OPEN_BUDGET_FILE}: about ${open.tokens} tokens, over its ${open.budget}-token budget. Every heartbeat's triage reads it: move the closed entries to archive.md (the next heartbeat does it by itself), or raise the budget in .jerome if it really is.` });
+  }
   const limits = limitsCheck(dir, { fix });
   if (limits) {
     report.limits = { added: limits.added, missing: limits.missing };
@@ -430,7 +446,7 @@ export function projectBudgets(dir) {
     return { budgets, problems: ['.jerome/project.json: "budgets" must be an object such as { "PROJECT.md": 1200 }; the defaults apply.'] };
   }
   for (const [file, value] of Object.entries(custom)) {
-    if (!(file in BUDGETS)) problems.push(`.jerome/project.json: no budget applies to ${file}; budgets exist for ${Object.keys(BUDGETS).join(' and ')}.`);
+    if (!(file in BUDGETS)) problems.push(`.jerome/project.json: no budget applies to ${file}; budgets exist for ${Object.keys(BUDGETS).join(', ')}.`);
     else if (!Number.isInteger(value) || value <= 0) problems.push(`.jerome/project.json: the budget of ${file} must be a positive whole number of tokens; the default (${BUDGETS[file]}) applies.`);
     else budgets[file] = value;
   }

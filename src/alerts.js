@@ -29,9 +29,33 @@ export function resolveAlerts(db, now = new Date()) {
   return db.prepare("UPDATE alerts SET status = 'resolved', resolved_at = ? WHERE status = 'open'").run(now.toISOString()).changes;
 }
 
+// Each with the heartbeats skipped on purpose since it opened, by why ({ session: 1 }), which it did not cost, and
+// whether the latest heartbeats were all such skips (held): then nothing is failing now, and trying again is no help.
 export function openAlerts(db) {
   return db.prepare("SELECT id, run_id, key, reason, opened_at, last_at, count FROM alerts WHERE status = 'open' ORDER BY opened_at").all()
-    .map((a) => ({ id: a.id, runId: a.run_id, key: a.key, reason: a.reason, openedAt: a.opened_at, lastAt: a.last_at, count: a.count }));
+    .map((a) => ({ id: a.id, runId: a.run_id, key: a.key, reason: a.reason, openedAt: a.opened_at, lastAt: a.last_at, count: a.count, ...skippedSince(db, a) }));
+}
+
+// Why a heartbeat was skipped on purpose (D187, D84, D141): null for a block, a stop or a failure that is one.
+export function skipKind(reason) {
+  const r = String(reason ?? '');
+  if (/^session in use:/.test(r)) return 'session';
+  if (/^(global limit|project limit|governor:|director: permit)/.test(r)) return 'quota';
+  if (/^locked:/.test(r)) return 'locked';
+  if (/^waiting for the answer to R\d+/.test(r)) return 'waiting';
+  return null;
+}
+
+function skippedSince(db, a) {
+  const runs = db.prepare("SELECT id, status, reason FROM runs WHERE kind = 'heartbeat' AND status != 'running' AND coalesce(ended_at, started_at) >= ? ORDER BY id").all(a.opened_at);
+  const skipped = {};
+  for (const r of runs) {
+    const kind = r.status === 'blocked' ? skipKind(r.reason) : null;
+    if (kind) skipped[kind] = (skipped[kind] ?? 0) + 1;
+  }
+  const after = runs.filter((r) => a.run_id === null || r.id > a.run_id);
+  const held = after.length > 0 && after.every((r) => r.status === 'blocked' && skipKind(r.reason));
+  return { skipped, held };
 }
 
 // Whether the heartbeat before this one ended blocked, stopped or failed for the same reason: two in a row is an alert.

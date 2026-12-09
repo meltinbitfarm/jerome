@@ -305,13 +305,13 @@ async function status(ctx) {
   const quota = live(windows.seven_day) !== null ? `\n\n${ctx.say('status.quota', { seven: live(windows.seven_day), five: live(windows.five_hour) })}` : '';
   const text = waiting.length
     ? waiting.map((x) => `${x.name}\n${[...(x.data.requests ?? []).map((q) => ctx.say('status.request', { id: q.id, question: scrub(q.question) })),
-      ...blocks(x).map((a) => `⚠ ${blockMessage(a.reason, ctx.code)} ${howLong(a, now, ctx.code)}`)].join('\n')}`).join('\n\n')
+      ...blocks(x).map((a) => `⚠ ${blockMessage(a.reason, ctx.code, a)} ${howLong(a, now, ctx.code)}`)].join('\n')}`).join('\n\n')
     : ctx.say('status.nothing', { n: projects.length });
   await ctx.reply(`${text}${quota}`);
   for (const x of waiting) {
     for (const a of blocks(x)) {
       const actions = actionsFor(a.reason);
-      if (actions.length) await deliver(ctx, { machine: x.machine, project: x.key, name: x.name, item: { text: `⚠ ${blockMessage(a.reason, ctx.code)} ${howLong(a, now, ctx.code)}`, alert: { id: a.id, actions } } });
+      if (actions.length) await deliver(ctx, { machine: x.machine, project: x.key, name: x.name, item: { text: `⚠ ${blockMessage(a.reason, ctx.code, a)} ${howLong(a, now, ctx.code)}`, alert: { id: a.id, actions } } });
     }
   }
 }

@@ -38,10 +38,11 @@ export function announceAlerts(dir, { env = process.env, config = null, now = ne
   if (!due.length) return;
   for (const a of due) {
     const code = lang(env);
-    const message = `${blockMessage(a.reason, code)} ${howLong(a, now, code)}`;
+    const message = `${blockMessage(a.reason, code, a)} ${howLong(a, now, code)}`;
     log(`alert A${a.id} told to the user: ${message}`);
     sent[a.id] = now.toISOString();
-    const unseen = notify(env, dir, message, { alert: { id: a.id, actions: actionsFor(a.reason) } });
+    // Trying again is no help while the runs are skipped on purpose (held): not offered then.
+    const unseen = notify(env, dir, message, { alert: { id: a.id, actions: actionsFor(a.reason).filter((x) => !(a.held && x === 'retry')) } });
     if (unseen) log(`alert notification failed: ${unseen}`);
     const failed = pushAlert(config?.alerts?.command, { project: basename(dir), dir, message: `Jérôme · ${basename(dir)} · ${message}`, env });
     if (failed) log(`alert push failed: ${failed}`);

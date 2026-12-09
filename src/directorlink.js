@@ -219,7 +219,7 @@ function projectBeat(s, filled, cursors, now) {
       fill: filled.has(real(dir)),
       running: Boolean(lockHolder(dir)),
       slots: config.slots.slice(0, 20).map((x) => ({ name: cut(x.name, 40), at: cut(describeSlot(x), 200) })),
-      alerts: openAlerts(db).slice(0, 50).map((a) => ({ id: a.id, reason: cut(a.reason, 200), count: a.count, openedAt: a.openedAt })),
+      alerts: openAlerts(db).slice(0, 50).map((a) => ({ id: a.id, reason: cut(a.reason, 200), count: a.count, openedAt: a.openedAt, skipped: a.skipped, held: a.held })),
       requests: db.prepare("SELECT id, question, options, recommendation FROM requests WHERE status = 'open' ORDER BY id LIMIT 50").all()
         .map((r) => ({ id: r.id, question: cut(r.question, 1500), options: r.options ? cut(r.options, 600) : null, recommendation: r.recommendation ? cut(r.recommendation, 600) : null })),
       overLimit: Boolean(projectOver(status)),
@@ -356,6 +356,8 @@ async function beat({ env, now, log }) {
   if (!atLeast(state.directorVersion, '0.19.0')) for (const p of projects) { delete p.model; delete p.maxMinutes; }
   // An urgent note (D216): only to a Director from 0.23.0, which refuses no field it knows.
   if (!atLeast(state.directorVersion, '0.23.0')) for (const p of projects) delete p.urgent;
+  // The runs a block's alert skipped on purpose, and whether the latest were all such (D217): only to a Director from 0.24.0.
+  if (!atLeast(state.directorVersion, '0.24.0')) for (const p of projects) p.alerts = (p.alerts ?? []).map(({ skipped, held, ...a }) => a);
   // What waits for the user (D209): only to a Director from 0.22.0.
   if (!atLeast(state.directorVersion, '0.22.0')) for (const p of projects) delete p.waiting;
   // The other repositories' pushes (D214): only to a Director from 0.22.4; an older one gets the first as before.

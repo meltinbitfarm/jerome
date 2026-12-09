@@ -15,7 +15,7 @@ import { openDb, dbPath } from './db.js';
 import { isTrusted } from './limits.js';
 import { isUnlocked } from './unlocked.js';
 import { isProvisional } from './brief.js';
-import { runDoctor } from './doctor.js';
+import { runDoctor, openBudget } from './doctor.js';
 import { readAccount, recordWindows, WINDOWS } from './account.js';
 import { globalLimits, projectStatus, projectOver } from './budget.js';
 
@@ -259,6 +259,19 @@ export async function heartbeat(dirArg, { env = process.env, now = new Date(), m
     const refilledAt = last?.refilledAt ?? null;
     const canRefill = fill && !(Date.parse(refilledAt ?? '') > now.getTime() - REFILL_MS);
     const known = last?.fingerprint === fingerprint && last.verdict === 'no work';
+    // open.md over its budget (doctor's check) is the task, before the triage reads it whole: its closed entries go to
+    // archive.md, as the lead agent's rules say. Not before an urgent note, and at most once in ARCHIVE_MS, since what
+    // is left over may all be open.
+    const open = openBudget(dir);
+    const archivedAt = last?.archivedAt ?? null;
+    if (open.over && !urgent && !(Date.parse(archivedAt ?? '') > now.getTime() - ARCHIVE_MS)) {
+      const area = plan.due[0];
+      const task = archiveTask(open);
+      const prompt = leadPrompt(task, plan.implicit ? null : area, area.requests, { config, slot, notes: projectNotes(dir), fill, answers: answersToRecord(dir), push: isUnlocked(dir, 'push'), pushRepos: Object.keys(pushRepos(dir)).map((r) => basename(r)) });
+      const lead = await leadRun(dir, run, { label: 'lead agent: archive open.md', prompt }, caps, given, model, env, config, stopper, record, slot, governed);
+      writeLast(dir, { ...(last ?? {}), fingerprint: null, verdict: 'work', at: new Date().toISOString(), archivedAt: now.toISOString() });
+      return finish(lead.status, `${lead.status === 'done' ? `archive: ${task}` : lead.reason}${note}`, { alert: lead.alert, alertKey: lead.alertKey, rules: lead.rules });
+    }
     if (known && !canRefill) return finish('done', `no changes since the last heartbeat${note}`);
 
     let triage = known ? { work: false } : await runTriage(dir, run, env, plan, slot, fill);
@@ -636,6 +649,10 @@ async function checks(dir, config) {
 export const REFILL_TASK = 'Write the backlog: nothing can be done now without the user, and the week\'s quota is behind its pace';
 const REFILL_MS = 12 * 3_600_000;
 
+// open.md over its budget (D217): the task the lead agent is given, and how often at most.
+const ARCHIVE_MS = 24 * 3_600_000;
+export const archiveTask = ({ tokens, budget }) => `Move the closed entries of open.md to archive.md: it is about ${tokens} tokens, over its ${budget}-token budget, and every heartbeat's triage reads it. Move each entry that is done, dropped, resolved or superseded, with its ID and the lines under it, to archive.md as the rules say (work done under \`## Closed\` as \`- O7: text — done YYYY-MM-DD: how\`); leave every open entry where it is, and change nothing else`;
+
 // What the triage looks at: when none of it changed since a "no work" verdict, there is nothing new to do. A slot's
 // text counts too, since another slot may ask for other work.
 function projectFingerprint(dir, due = [], slot = null, fill = false) {
@@ -702,35 +719,91 @@ async function runTriage(dir, run, env, plan, slot = null, fill = false) {
   }
   const recent = read(DIGEST).split('\n').filter((l) => l.startsWith('- ')).slice(-3);
   const settings = settingsPath(dir);
+  const prompt = triagePrompt({ plan, open: activeOpen(read(STATE.open), { fill }), gitLog, requests, digestLines: recent, slot, notes, fill, language: lang(env) });
+  const args = (text) => ['-p', text, '--model', 'haiku', '--tools', '', '--no-session-persistence', '--output-format', 'stream-json', '--verbose', ...(existsSync(settings) ? ['--settings', settings] : [])];
+  const retryMs = env.JEROME_TRIAGE_RETRY_MS !== undefined ? Number(env.JEROME_TRIAGE_RETRY_MS) : TRIAGE_RETRY_MS;
+  // One call, and a second after a short wait when the first ended with no answer for a passing reason (no result
+  // event, the network, Anthropic's API, a rate limit): only the second failure fails the run.
+  const ask = async (text) => {
+    let first = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const got = await callTriage(dir, run, args(text));
+      if (got.result) return got;
+      if (attempt === 2 || !got.passing) return { error: first ? `${got.error}; the first try: ${first}` : got.error };
+      first = got.error;
+      await new Promise((r) => setTimeout(r, retryMs));
+    }
+  };
+  let got = await ask(prompt);
+  if (got.error) return { error: got.error };
+  let read1 = readVerdict(got.result, plan);
+  // A verdict that cannot be read, or an area that is not due, is asked again once with what was wrong.
+  if (read1.error) {
+    got = await ask(`${prompt}\n\n## Your previous answer was refused\n${read1.error}. Your answer was: ${String(got.result.result ?? '').slice(0, 500)}\nAnswer again with one JSON object only${plan.due.length > 1 ? `, choosing among the areas due: ${plan.due.map((a) => `"${a.name}"`).join(', ')}` : ''}.`);
+    if (got.error) return { verdict: read1.verdict, waiting: read1.waiting, error: `${read1.error}, then, asked again: ${got.error}` };
+    const again = readVerdict(got.result, plan);
+    if (again.error) return { verdict: again.verdict ?? read1.verdict, waiting: again.waiting ?? read1.waiting, error: `${again.error}, again when asked a second time` };
+    read1 = again;
+  }
+  return read1;
+}
+
+const TRIAGE_RETRY_MS = 20_000;
+
+// One triage call: { result } with its result event, or { error, passing } with what is known of the failure (exit
+// code, the end of stderr, the last event of the stream) and whether it is worth a second try. Never the prompt.
+async function callTriage(dir, run, args) {
   let out;
+  let failure = null;
   const progress = startProgress('triage on Haiku: is there work to do?');
   try {
-    out = await runClaudeAsync(['-p', triagePrompt({ plan, open: read(STATE.open), gitLog, requests, digestLines: recent, slot, notes, fill, language: lang(env) }), '--model', 'haiku', '--tools', '',
-      '--no-session-persistence', '--output-format', 'stream-json', '--verbose', ...(existsSync(settings) ? ['--settings', settings] : [])],
-    { cwd: serviceFolder(dir), timeout: 180_000, env: { JEROME_HOOKS: 'off' } });
+    out = await runClaudeAsync(args, { cwd: serviceFolder(dir), timeout: 180_000, env: { JEROME_HOOKS: 'off' } });
   } catch (err) {
-    return { error: err.message };
+    failure = err;
+    out = err.stdout ?? '';
   } finally {
     progress.stop();
   }
   let result = null;
-  for (const line of out.split('\n')) {
+  let last = null;
+  for (const line of String(out).split('\n')) {
     let e;
     try {
       e = JSON.parse(line);
     } catch {
       continue;
     }
+    last = e;
     if (e.type === 'rate_limit_event') recordRateLimit(e.rate_limit_info, 'triage');
     else if (e.type === 'result') result = e;
   }
-  if (!result) return { error: 'unreadable result' };
-  const db2 = openDb(dir);
-  try {
-    recordResultUsage(db2, run.id, result, 'triage');
-  } finally {
-    db2.close();
+  if (result) {
+    const db = openDb(dir);
+    try {
+      recordResultUsage(db, run.id, result, 'triage');
+    } finally {
+      db.close();
+    }
+    // An error the API gave, in the result event (overloaded, rate limited…): an answer with no verdict in it.
+    if (result.is_error === true || (result.subtype && result.subtype !== 'success')) {
+      const text = String(result.result ?? result.subtype ?? '').trim().slice(0, 500);
+      return { error: `API error: ${text}`, passing: !LOGIN.test(text) };
+    }
+    if (!failure) return { result };
   }
+  if (failure && !('exitCode' in failure)) return { error: oneLine(failure.message, 300), passing: false };
+  const parts = [failure ? (failure.signal ? `stopped by ${failure.signal}` : `exit code ${failure.exitCode}`) : 'exit code 0', 'no result event'];
+  const stderr = String(failure?.stderr ?? '').trim();
+  parts.push(stderr ? `stderr: ${stderr.slice(-2000)}` : 'no stderr');
+  if (last) parts.push(`last event: ${JSON.stringify(last).slice(0, 300)}`);
+  return { error: parts.join(' · '), passing: !LOGIN.test(stderr) };
+}
+
+const LOGIN = /Not logged in|Please run \/login|OAuth token has expired|API Error: 401|authentication_error/i;
+const oneLine = (text, n) => String(text).replace(/\s+/g, ' ').slice(0, n);
+
+// The verdict in a result event: { verdict, work, area, waiting, task, reason }, or { error } with the verdict as given.
+function readVerdict(result, plan) {
   const verdict = String(result.result ?? '').match(/\{[\s\S]*\}/);
   let v;
   try {
@@ -738,6 +811,7 @@ async function runTriage(dir, run, env, plan, slot = null, fill = false) {
   } catch {
     return { error: 'the triage did not answer with JSON' };
   }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return { error: 'the triage did not answer with a JSON object' };
   // The verdict as given, kept with the run (D110), even when it is refused below.
   const kept = { work: v.work === true, area: v.area ?? null, task: v.task ?? null, reason: v.reason ?? null, milestone: v.milestone === true, waiting: waitingItems(v.waiting) };
   const given = Object.fromEntries(Object.entries(kept).map(([k, x]) => [k, typeof x === 'string' ? x.slice(0, 300) : x]));
@@ -748,6 +822,39 @@ async function runTriage(dir, run, env, plan, slot = null, fill = false) {
   if (work && !plan.due.some((a) => a.name === area)) return { verdict: given, waiting, error: `the triage chose ${area ? `the area "${area.slice(0, 40)}", which is not due` : 'no area'}` };
   const task = String(v.task ?? '').slice(0, 300);
   return { verdict: given, work, area, waiting, task: v.milestone === true ? `${task} (check the milestone's criteria)` : task, reason: String(v.reason ?? '').slice(0, 300) };
+}
+
+// What of open.md the triage reads: the sections it may choose from or must respect, never what it may not take nor
+// what is over. Left out: the sections of closed or archived work (Closed, Done, Archive), which belong in
+// archive.md; Parked and Ideas, which the triage is told never to choose; Backlog, except on a fill run, the only
+// one that may take from it; and, in the sections kept, each item marked closed, with the lines under it. Open
+// questions, the work items (O), the assumptions and any other section stay whole. Past OPEN_CHARS it is cut, said.
+const OPEN_CHARS = 60_000;
+const CLOSED_SECTION = /^##\s+.*\b(closed|done|archived?|parked|ideas?|resolved)\b/i;
+const CLOSED_ITEM = /^\s*[-*]\s+(\S+:\s*)?\((superseded|resolved|done|dropped|closed)\b|\s—\s(done|dropped|closed|resolved|superseded)\b/i;
+export function activeOpen(text, { fill = false } = {}) {
+  const out = [];
+  let skipSection = false;
+  let skipIndent = null;
+  for (const line of String(text).split('\n')) {
+    if (/^##\s/.test(line) && !/^###/.test(line)) {
+      skipSection = CLOSED_SECTION.test(line) || (!fill && /^##\s+backlog\b/i.test(line));
+      skipIndent = null;
+      if (!skipSection) out.push(line);
+      continue;
+    }
+    if (skipSection) continue;
+    const indent = line.match(/^\s*/)[0].length;
+    if (skipIndent !== null && line.trim() && indent > skipIndent) continue;
+    skipIndent = null;
+    if (CLOSED_ITEM.test(line)) {
+      skipIndent = indent;
+      continue;
+    }
+    out.push(line);
+  }
+  const kept = out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return kept.length > OPEN_CHARS ? `${kept.slice(0, OPEN_CHARS)}\n… (open.md goes on for ${kept.length - OPEN_CHARS} more characters, not shown)` : kept;
 }
 
 export function triagePrompt({ plan, open = '', gitLog = '', requests = [], digestLines = [], slot = null, notes = [], fill = false, language = 'en', today = new Date().toISOString().slice(0, 10) }) {

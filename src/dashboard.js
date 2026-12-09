@@ -247,10 +247,10 @@ export function overview(db, now = new Date(), { telegram = false } = {}) {
     const costs = mine.map((r) => r.quota?.after?.seven_day - r.quota?.before?.seven_day).filter((d) => Number.isFinite(d) && d >= 0);
     // Each block as the user reads it (D160, D161): a sentence, how long, and whether it has lasted enough to need them.
     const blocks = (data.alerts ?? []).map((a) => {
-      const alert = { reason: a.reason, count: a.count ?? 1, openedAt: a.openedAt ?? now.toISOString() };
+      const alert = { reason: a.reason, count: a.count ?? 1, openedAt: a.openedAt ?? now.toISOString(), skipped: a.skipped ?? {}, held: a.held === true };
       // The actions it offers (D166), named in the user's language, for the dashboard's buttons (D191).
       const actions = actionsFor(a.reason).map((name) => ({ name, label: t(`action.${name}`, {}, spoken) }));
-      const text = blockMessage(a.reason, spoken);
+      const text = blockMessage(a.reason, spoken, alert);
       const long = lasting(alert, now);
       // A snag it retries by itself says what happened and that nothing is needed yet, not the action (D211).
       const brief = long ? null : `${text.split(/(?<=[.!?])\s/)[0]} ${t('snag.wait', {}, spoken)}`;

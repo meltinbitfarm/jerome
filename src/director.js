@@ -194,7 +194,7 @@ const SHAPES = {
     projects: [{
       key: 'string:120', name: 'string:100', fill: 'boolean', running: 'boolean',
       slots: [{ name: 'string:40', at: 'string:200' }, 20],
-      alerts: [{ id: 'number', reason: 'string:300', 'count?': 'number', 'openedAt?': 'string:40' }, 50],
+      alerts: [{ id: 'number', reason: 'string:300', 'count?': 'number', 'openedAt?': 'string:40', 'skipped?': { 'session?': 'number', 'quota?': 'number', 'locked?': 'number', 'waiting?': 'number' }, 'held?': 'boolean' }, 50],
       requests: [{ id: 'number', question: 'string:1500', 'options?': 'string:600', 'recommendation?': 'string:600' }, 50],
       overLimit: 'boolean',
       // The model and the longest run of the project's heartbeats, for its permits (D201).

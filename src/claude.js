@@ -11,7 +11,7 @@ export function runClaude(args, { cwd, timeout = 60_000, stdoutOnFailure = false
     if (err.code === 'ENOENT') throw new Error('Claude Code is not installed (`claude` command not found).');
     if (stdoutOnFailure && err.stdout) return err.stdout.toString();
     const detail = (err.stderr || err.stdout || err.message).toString().trim().split('\n')[0];
-    throw new Error(`\`claude ${args.join(' ')}\` failed: ${detail}`);
+    throw new Error(`\`claude ${shortArgs(args)}\` failed: ${detail}`);
   }
 }
 
@@ -46,7 +46,18 @@ export function runClaudeAsync(args, { cwd, timeout = 60_000, env, onLine } = {}
       if (onLine && pending) onLine(pending);
       if (code === 0) return resolve(stdout);
       const detail = signal ? `stopped after ${timeout} ms` : (stderr || stdout).trim().split('\n')[0];
-      reject(new Error(`\`claude ${args.join(' ')}\` failed: ${detail}`));
+      // The command is named with its long arguments cut (a prompt can be hundreds of KB); what it printed and how it
+      // ended go with the error, for whoever wants to record them.
+      const err = new Error(`\`claude ${shortArgs(args)}\` failed: ${cut(detail, 300)}`);
+      Object.assign(err, { exitCode: code, signal, stdout, stderr });
+      reject(err);
     });
   });
 }
+
+// A command line for a message: every argument over 200 characters cut, with its length.
+export function shortArgs(args) {
+  return args.map((a) => (String(a).length > 200 ? `${String(a).slice(0, 200)}… (${String(a).length} chars)` : a)).join(' ');
+}
+
+const cut = (text, n) => (text.length > n ? `${text.slice(0, n)}…` : text);

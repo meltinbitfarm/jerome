@@ -142,6 +142,13 @@ const TEXTS = {
     'acted.nothing': 'Nothing was left to commit: the block is closed.',
     'acted.failed': ({ error }) => `It did not work: ${error}`,
     'block.since': ({ time, runs }) => `Stuck for ${time}, ${runs} ${runs === 1 ? 'run' : 'runs'} lost.`,
+    'block.sinceMixed': ({ time, runs, failed, skipped }) => `Stuck for ${time}: ${runs} ${runs === 1 ? 'run' : 'runs'} ${failed ? 'failed' : 'lost'}, ${skipped}.`,
+    'skip.session': ({ n }) => `${n} skipped because you were in a session`,
+    'skip.quota': ({ n }) => `${n} skipped for the quota`,
+    'skip.locked': ({ n }) => `${n} skipped because another one was running`,
+    'skip.waiting': ({ n }) => `${n} skipped waiting for your answer`,
+    'block.held': 'The latest runs were skipped on purpose, so there is nothing to try again now: it starts by itself, and if the problem comes back I will tell you.',
+    'block.held.triage': 'The quick check before each run failed; the latest runs were skipped on purpose, so there is nothing to try again now: the next one checks again by itself.',
     'time.days': ({ n }) => `${n} days`,
     'time.hours': ({ n }) => `${n} h`,
     'time.short': 'less than an hour',
@@ -294,6 +301,13 @@ const TEXTS = {
     'acted.nothing': 'Non restava niente da salvare: il blocco è chiuso.',
     'acted.failed': ({ error }) => `Non ha funzionato: ${error}`,
     'block.since': ({ time, runs }) => `Fermo da ${time}, ${runs} ${runs === 1 ? 'run persa' : 'run perse'}.`,
+    'block.sinceMixed': ({ time, runs, failed, skipped }) => `Fermo da ${time}: ${runs} ${failed ? (runs === 1 ? 'fallita' : 'fallite') : (runs === 1 ? 'persa' : 'perse')}, ${skipped}.`,
+    'skip.session': ({ n }) => `${n} ${n === 1 ? 'saltata' : 'saltate'} perché eri in sessione`,
+    'skip.quota': ({ n }) => `${n} ${n === 1 ? 'saltata' : 'saltate'} per la quota`,
+    'skip.locked': ({ n }) => `${n} ${n === 1 ? 'saltata' : 'saltate'} perché ne girava già un'altra`,
+    'skip.waiting': ({ n }) => `${n} ${n === 1 ? 'saltata' : 'saltate'} in attesa di una tua risposta`,
+    'block.held': 'Le ultime run sono saltate apposta, quindi adesso non c\'è niente da riprovare: riparte da sola, e se il problema si ripete te lo dico.',
+    'block.held.triage': 'Il controllo veloce prima delle run è fallito; le ultime run invece sono saltate apposta, quindi adesso non c\'è niente da riprovare: alla prossima ricontrolla da sola.',
     'time.days': ({ n }) => `${n} giorni`,
     'time.hours': ({ n }) => (n === 1 ? 'un\'ora' : `${n} ore`),
     'time.short': 'meno di un\'ora',
@@ -388,6 +402,10 @@ const TEXTS = {
 };
 
 // The text for a key in the user's language.
+export function hasText(key) {
+  return TEXTS.en[key] !== undefined;
+}
+
 export function t(key, values = {}, code = lang()) {
   const text = TEXTS[code]?.[key] ?? TEXTS.en[key];
   if (text === undefined) throw new Error(`no text for ${key}`);

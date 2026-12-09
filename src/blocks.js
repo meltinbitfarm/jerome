@@ -1,6 +1,6 @@
 // A block as the user reads it (D160, D161): one sentence with the one thing to do, in their language, and whether it
 // has lasted enough to call them. Pure, so the Mac's notifications and the Director's dashboard say the same.
-import { t, lang } from './i18n.js';
+import { t, lang, hasText } from './i18n.js';
 import { capStop } from './alerts.js';
 
 export const LASTING_RUNS = 3;
@@ -45,14 +45,24 @@ export function blockKind(reason) {
 }
 
 // The sentence for a block, from the runner's reason: what is wrong and the one thing to do, in the user's language.
-export function blockMessage(reason, code = lang()) {
+// Given the alert, a block whose latest runs were all skipped on purpose (held: an interactive session, the quota)
+// says so instead of asking to try again, which would be skipped too; one only the user can clear is said as ever.
+export function blockMessage(reason, code = lang(), alert = null) {
   const { kind, values = {} } = blockKind(reason);
+  if (alert?.held && !THE_USERS.includes(kind)) return t(hasText(`block.held.${kind}`) ? `block.held.${kind}` : 'block.held', {}, code);
   return t(`block.${kind}`, values, code);
 }
 
-// "Stuck for 7 h, 4 runs lost."
+// The kinds whose runs failed, rather than being blocked or stopped: their runs are said "failed", the others "lost".
+const FAILING = ['triage', 'service', 'login', 'endcheck', 'duration', 'other', 'doctor', 'commit'];
+const SKIPS = ['session', 'quota', 'locked', 'waiting'];
+
+// "Stuck for 7 h, 4 runs lost." With runs skipped on purpose since (D187): "Stuck for 7 h: 2 runs failed, 1 skipped
+// because you were in a session.", since those cost nothing and need nothing.
 export function howLong(alert, now = new Date(), code = lang()) {
   const hours = Math.floor((now.getTime() - Date.parse(alert.openedAt)) / 3_600_000);
   const time = hours >= 48 ? t('time.days', { n: Math.floor(hours / 24) }, code) : hours >= 1 ? t('time.hours', { n: hours }, code) : t('time.short', {}, code);
-  return t('block.since', { time, runs: alert.count }, code);
+  const skipped = SKIPS.filter((k) => alert.skipped?.[k] > 0).map((k) => t(`skip.${k}`, { n: alert.skipped[k] }, code));
+  if (!skipped.length) return t('block.since', { time, runs: alert.count }, code);
+  return t('block.sinceMixed', { time, runs: alert.count, failed: FAILING.includes(blockKind(alert.reason).kind), skipped: skipped.join(', ') }, code);
 }

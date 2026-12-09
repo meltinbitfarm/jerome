@@ -39,6 +39,18 @@ case "$1" in
     # A heartbeat's triage: no tools, on Haiku, streamed. FAKE_TRIAGE is the JSON verdict it gives; FAKE_TRIAGE_WINDOW,
     # a 5-hour utilization such as 0.33, adds a rate_limit_event before the result.
     case " $* " in *" --model haiku "*)
+      # FAKE_TRIAGE_SEQ: what each triage call in turn does, separated by "|": "noresult" (the stream's init line, a
+      # line on stderr, exit 1), "apierror" (a result event with is_error), or a verdict; past its end, FAKE_TRIAGE.
+      if [ -n "$FAKE_TRIAGE_SEQ" ]; then
+        n=$(( $(cat "$HOME/triage-calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$HOME/triage-calls"
+        step="$("$FAKE_NODE" -e 'const s = process.env.FAKE_TRIAGE_SEQ.split("|"); process.stdout.write(s[Number(process.argv[1]) - 1] ?? "")' "$n")"
+        case "$step" in
+          noresult) echo '{"type":"system","subtype":"init","model":"claude-haiku-5-5"}'; echo "fetch failed: socket hang up" >&2; exit 1;;
+          apierror) echo '{"type":"result","subtype":"success","is_error":true,"result":"API Error: 529 overloaded"}'; exit 1;;
+          "") ;;
+          *) export FAKE_TRIAGE="$step";;
+        esac
+      fi
       [ -n "$FAKE_TRIAGE_WINDOW" ] && echo "{\\"type\\":\\"rate_limit_event\\",\\"rate_limit_info\\":{\\"unifiedWindows\\":{\\"five_hour\\":{\\"utilization\\":$FAKE_TRIAGE_WINDOW,\\"resetsAt\\":4102444800}}}}"
       "$FAKE_NODE" -e 'console.log(JSON.stringify({ type: "result", is_error: false, result: process.env.FAKE_TRIAGE || JSON.stringify({ work: false, reason: "nothing to do" }), modelUsage: { "claude-haiku-5-5": { inputTokens: 3000, outputTokens: 40, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } } }))'
       exit 0;;
@@ -137,6 +149,7 @@ export function sandbox({ loggedIn = true, withClaude = true, env = {} } = {}) {
       JEROME_BIN: BIN,
       FAKE_NODE: process.execPath,
       JEROME_NOTIFY: 'off',
+      JEROME_TRIAGE_RETRY_MS: '0',
       // The tests read English, whatever the machine's language (D162).
       JEROME_LANGUAGE: 'en',
       ...env,

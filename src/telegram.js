@@ -499,7 +499,7 @@ async function status(state, call, config) {
   for (const x of p?.projects ?? []) {
     for (const a of x.alerts) {
       const actions = actionsFor(a.reason);
-      if (actions.length) await send({ dir: x.path, project: x.name, text: `⚠ ${blockMessage(a.reason)} ${howLong(a)}`, alert: { id: a.id, actions } }, state, call, config);
+      if (actions.length) await send({ dir: x.path, project: x.name, text: `⚠ ${blockMessage(a.reason, undefined, a)} ${howLong(a)}`, alert: { id: a.id, actions } }, state, call, config);
     }
   }
 }
@@ -524,7 +524,7 @@ function statusText(p) {
   if (!waiting.length) return `${t('status.nothing', { n: p.projects.length })}${quota}`;
   const lines = (x) => [
     ...x.requests.map((q) => t('status.request', { id: q.id, question: q.question })),
-    ...x.alerts.map((a) => `⚠ ${blockMessage(a.reason)} ${howLong(a)}`),
+    ...x.alerts.map((a) => `⚠ ${blockMessage(a.reason, undefined, a)} ${howLong(a)}`),
     ...(x.error ? [`⚠ ${x.error}`] : []),
   ];
   return `${waiting.map((x) => `${x.name}\n${lines(x).join('\n')}`).join('\n\n')}${quota}`;

@@ -390,7 +390,9 @@ test('the triage chooses among the areas due; paused areas, open requests and pa
   // Marketing now waits for R1, and its weekly pace has not come round: a triage that picks it is not trusted.
   p.runWith({ FAKE_TRIAGE: '{"work": true, "area": "marketing", "task": "Write a post"}' }, 'heartbeat', 'demo');
   run = p.lastRun();
-  assert.deepEqual([run.status, run.reason], ['failed', 'triage: the triage chose the area "marketing", which is not due']);
+  // It is asked again once, told what was wrong; the same answer twice fails the run.
+  assert.deepEqual([run.status, run.reason], ['failed', 'triage: the triage chose the area "marketing", which is not due, again when asked a second time']);
+  assert.match(triages().at(-1), /## Your previous answer was refused\nthe triage chose the area "marketing", which is not due\. Your answer was: \{"work": true, "area": "marketing"[\s\S]*choosing among the areas due: "development", "research"\./);
   // The verdict is kept with its run, the refused one too (D110).
   assert.deepEqual(JSON.parse(run.triage), { work: true, area: 'marketing', task: 'Write a post', reason: null, milestone: false, waiting: [] });
   assert.doesNotMatch(triages().pop(), /### marketing/);
@@ -643,4 +645,106 @@ test('what holds a project up waiting for the user is kept, told once on Telegra
   const lead = leadPrompt('Record the answers', null, [], { answers: [{ id: 25, status: 'answered', question: 'Confirm the name?', answer: 'I need to think about it' }] });
   assert.match(lead, /An answer that does not decide \(they will think about it, not now\) or answers something else is no decision \(D209\)/);
   assert.match(lead, /one marked `\(put off: R<n>, ask again from <date>\)` is asked only from that date/);
+});
+
+// The triage's robustness (D217): a passing failure is tried again once, a refused verdict is asked again once, and a
+// failure says what is known of it, never the prompt.
+const triageCalls = (p) => p.calls().split(/^-p /m).filter((c) => c.includes('--model haiku'));
+
+test('a triage that ends with no result event is tried again once, and the second answer is taken (D217)', () => {
+  const p = project({ FAKE_TRIAGE_SEQ: 'noresult|{"work": false, "reason": "nothing new"}' });
+  p.run('heartbeat', 'demo');
+  assert.deepEqual([p.lastRun().status, p.lastRun().reason], ['done', 'no work: nothing new']);
+  assert.equal(triageCalls(p).length, 2);
+  // An error of the API in the result event is tried again the same way.
+  const q = project({ FAKE_TRIAGE_SEQ: 'apierror|{"work": false, "reason": "still nothing"}' });
+  q.run('heartbeat', 'demo');
+  assert.deepEqual([q.lastRun().status, q.lastRun().reason], ['done', 'no work: still nothing']);
+});
+
+test('a triage that fails twice fails the run with its exit code, stderr and last event, not the prompt (D217)', () => {
+  const p = project({ FAKE_TRIAGE_SEQ: 'noresult|noresult' });
+  p.run('heartbeat', 'demo');
+  const run = p.lastRun();
+  assert.equal(run.status, 'failed');
+  assert.equal(triageCalls(p).length, 2);
+  assert.match(run.reason, /^triage: exit code 1 · no result event · stderr: fetch failed: socket hang up · last event: \{"type":"system","subtype":"init"/);
+  assert.match(run.reason, /; the first try: exit code 1 · no result event/);
+  assert.doesNotMatch(run.reason, /You decide whether|--model haiku/);
+  assert.ok(run.reason.length < 3000, `reason of ${run.reason.length} characters`);
+});
+
+test('a triage that chooses an area not due is asked again, told why, and its second answer is taken (D217)', () => {
+  const p = project();
+  writeFileSync(join(p.dir, '.jerome', 'areas.md'), AREAS);
+  p.git('add', '-A');
+  p.git('commit', '-q', '-m', 'areas');
+  p.runWith({ FAKE_TRIAGE_SEQ: '{"work": true, "area": "sales", "task": "Call people"}|{"work": true, "area": "development", "task": "Write the CLI help"}' }, 'heartbeat', 'demo');
+  assert.deepEqual([p.lastRun().status, p.lastRun().reason], ['done', 'development: Write the CLI help']);
+  const [first, second] = triageCalls(p);
+  assert.doesNotMatch(first, /previous answer was refused/);
+  assert.match(second, /## Your previous answer was refused\nthe triage chose the area "sales", which is not due\./);
+  // An answer with no JSON is asked again the same way.
+  const q = project({ FAKE_TRIAGE_SEQ: 'I think there is work|{"work": false, "reason": "fine"}' });
+  q.run('heartbeat', 'demo');
+  assert.deepEqual([q.lastRun().status, q.lastRun().reason], ['done', 'no work: fine']);
+  assert.match(triageCalls(q)[1], /the triage did not answer with JSON\. Your answer was: I think there is work/);
+});
+
+test('a block whose latest runs were skipped for a session says so, with the runs failed and skipped apart (D217)', async () => {
+  const { openAlerts } = await import('../src/alerts.js');
+  const { blockMessage, howLong } = await import('../src/blocks.js');
+  const p = project({ FAKE_TRIAGE_SEQ: 'noresult|noresult|noresult|noresult' });
+  p.run('heartbeat', 'demo');
+  p.run('heartbeat', 'demo');
+  // The user opens a session: the next heartbeat is skipped on purpose (D187).
+  p.runWithInput({ CLAUDE_PROJECT_DIR: p.dir }, JSON.stringify({ cwd: p.dir, session_id: 'live' }), 'hook', 'session-start');
+  p.run('heartbeat', 'demo');
+  assert.match(p.lastRun().reason, /^session in use/);
+  const d = p.db();
+  const [a] = openAlerts(d);
+  d.close();
+  assert.deepEqual([a.count, a.skipped, a.held], [2, { session: 1 }, true]);
+  const now = new Date(Date.parse(a.openedAt) + 2 * 3_600_000);
+  assert.equal(`${blockMessage(a.reason, 'it', a)} ${howLong(a, now, 'it')}`,
+    'Il controllo veloce prima delle run è fallito; le ultime run invece sono saltate apposta, quindi adesso non c\'è niente da riprovare: alla prossima ricontrolla da sola. Fermo da 2 ore: 2 fallite, 1 saltata perché eri in sessione.');
+  assert.equal(howLong(a, now, 'en'), 'Stuck for 2 h: 2 runs failed, 1 skipped because you were in a session.');
+  // Once a run fails again, it is no longer held: trying again is what to do, and the skip is still told apart.
+  const failed = { ...a, count: 3, held: false };
+  assert.equal(`${blockMessage(a.reason, 'it', failed)} ${howLong(failed, now, 'it')}`,
+    'Il controllo veloce prima di ogni run continua a fallire. Riprova adesso. Fermo da 2 ore: 3 fallite, 1 saltata perché eri in sessione.');
+  // With no skips, as before.
+  assert.equal(howLong({ ...a, skipped: {} }, now, 'it'), 'Fermo da 2 ore, 2 run perse.');
+});
+
+test('open.md over its budget: doctor warns, and the next heartbeat archives its closed entries before any triage (D217)', async () => {
+  const { activeOpen } = await import('../src/heartbeat.js');
+  const p = project();
+  const closed = Array.from({ length: 400 }, (_, i) => `- O${i + 10}: an old piece of work done long ago, kept here — done 2026-01-01: shipped`).join('\n');
+  writeFileSync(join(p.dir, '.jerome', 'open.md'), `# Open\n\n## Open questions\n- Q1: Which plan?\n\n## Work\n- O1: Write the CLI help\n${closed}\n\n## Closed\n${closed}\n\n## Parked\n- P1: a later idea\n\n## Backlog\n- B1: more tests\n`);
+  p.git('add', '-A');
+  p.git('commit', '-q', '-m', 'big open.md');
+  const warnings = JSON.parse(p.run('doctor', 'demo', '--check', '--json').stdout).warnings.filter((w) => w.id === 'budget' && w.file === 'open.md');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /^open\.md: about \d+ tokens, over its 8000-token budget\./);
+
+  p.runWith({ FAKE_TRIAGE: '{"work": true, "task": "Write the CLI help"}' }, 'heartbeat', 'demo');
+  assert.equal(triageCalls(p).length, 0);
+  assert.match(p.lastRun().reason, /^archive: Move the closed entries of open\.md to archive\.md/);
+  const lead = p.calls().split(/^-p /m).filter((c) => c.includes('--max-turns')).pop();
+  assert.match(lead, /Move the closed entries of open\.md to archive\.md: it is about \d+ tokens, over its 8000-token budget/);
+  // Once a day at most: the next heartbeat goes to the triage, which reads only open.md's active sections.
+  p.runWith({ FAKE_TRIAGE: '{"work": false, "reason": "nothing"}' }, 'heartbeat', 'demo');
+  const triage = triageCalls(p).pop();
+  assert.match(triage, /## Open questions\n- Q1: Which plan\?\n\n## Work\n- O1: Write the CLI help\n/);
+  assert.doesNotMatch(triage, /an old piece of work|## Closed|## Parked|## Backlog|B1: more tests/);
+
+  // The budget is set like the others, in .jerome/project.json.
+  const marker = JSON.parse(readFileSync(join(p.dir, '.jerome', 'project.json'), 'utf8'));
+  writeFileSync(join(p.dir, '.jerome', 'project.json'), JSON.stringify({ ...marker, budgets: { 'open.md': 100_000 } }));
+  assert.deepEqual(JSON.parse(p.run('doctor', 'demo', '--check', '--json').stdout).warnings.filter((w) => w.file === 'open.md'), []);
+
+  // A fill run keeps the backlog; closed items and the lines under them go, open ones and their lines stay.
+  assert.equal(activeOpen('## Work\n- O1: open\n  detail of O1\n- O2: old — done 2026-01-01: yes\n  detail of O2\n- Q3: (resolved by D4) x\n\n## Backlog\n- B1: tests', { fill: true }),
+    '## Work\n- O1: open\n  detail of O1\n\n## Backlog\n- B1: tests');
 });

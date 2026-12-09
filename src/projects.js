@@ -92,7 +92,7 @@ function projectRow(s, now, account) {
   }
   row.areas = st.areas.map((a) => ({ name: a.name, milestone: a.milestone ?? null, pace: a.pace ?? null }));
   row.areasImplicit = st.areasImplicit;
-  row.alerts = st.alerts.map((a) => ({ id: a.id, reason: a.reason, count: a.count, openedAt: a.openedAt, lastAt: a.lastAt }));
+  row.alerts = st.alerts.map((a) => ({ id: a.id, reason: a.reason, count: a.count, openedAt: a.openedAt, lastAt: a.lastAt, skipped: a.skipped, held: a.held }));
   row.requests = st.requests.map((r) => ({ id: r.id, question: r.question, area: r.area, openedAt: r.openedAt }));
   // Assumptions hold nothing up (D116): counted, never a reason for attention.
   row.assumptions = st.assumptions.length;
